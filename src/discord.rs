@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn candidates_cover_the_runtime_dir_and_flatpak_discord() {
-        std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000") };
         let paths = socket_candidates();
         assert_eq!(paths[0], PathBuf::from("/run/user/1000/discord-ipc-0"));
         assert!(paths.contains(&PathBuf::from(

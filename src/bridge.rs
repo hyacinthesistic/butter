@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::activity::{Activity as Tracker, Change};
 use crate::discord::{debug, Activity as Shown, Presence};
+use crate::region::{Server, Tracker as RegionTracker};
 use crate::rpc::{LineSplitter, Rpc, Text};
 
 const MENU_IMAGE: &str = "roblox";
@@ -46,10 +47,12 @@ impl Sink for Presence {
 
 type Lookup = Arc<dyn Fn(u64) -> Option<GameInfo> + Send + Sync>;
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+type ServerHook = Arc<dyn Fn(Server) + Send + Sync>;
 
 struct State {
     splitter: LineSplitter,
     tracker: Tracker,
+    region: RegionTracker,
     rpc: Rpc,
     /// Unix seconds when the current game was joined.
     started: Option<u64>,
@@ -83,6 +86,7 @@ pub struct Bridge {
     sink: Arc<dyn Sink>,
     lookup: Lookup,
     clock: Clock,
+    on_server: Option<ServerHook>,
 }
 
 impl Bridge {
@@ -94,6 +98,7 @@ impl Bridge {
             state: Arc::new(Mutex::new(State {
                 splitter: LineSplitter::new(),
                 tracker: Tracker::new(),
+                region: RegionTracker::default(),
                 rpc: Rpc::new(),
                 started: None,
                 info: None,
@@ -105,6 +110,7 @@ impl Bridge {
             sink,
             lookup: Arc::new(lookup),
             clock: Arc::new(unix_now),
+            on_server: None,
         }
     }
 
@@ -114,9 +120,17 @@ impl Bridge {
         self
     }
 
+    /// Called, off the lock, whenever the log names a server we haven't
+    /// reported yet.
+    pub fn with_server_hook(mut self, hook: impl Fn(Server) + Send + Sync + 'static) -> Bridge {
+        self.on_server = Some(Arc::new(hook));
+        self
+    }
+
     /// Raw console output, in chunks of any size.
     pub fn feed(&self, bytes: &[u8]) {
         let mut wanted = None;
+        let mut servers = Vec::new();
         {
             let mut guard = lock(&self.state);
             let state = &mut *guard;
@@ -136,6 +150,7 @@ impl Bridge {
                         wanted = state.info.is_none().then_some(game.place_id);
                     }
                     Some(Change::Left) => {
+                        state.region.reset();
                         debug(|| "left the game".to_string());
                         state.rpc.reset();
                         state.started = None;
@@ -144,6 +159,9 @@ impl Bridge {
                         wanted = None;
                     }
                     None => {}
+                }
+                if let Some(server) = state.region.feed_line(&line) {
+                    servers.push(server);
                 }
                 if state.rpc.feed_line(&line) {
                     debug(|| "applied a BloxstrapRPC message".to_string());
@@ -154,7 +172,12 @@ impl Bridge {
         if let Some(place_id) = wanted {
             self.spawn_lookup(place_id);
         }
+        if let Some(hook) = &self.on_server {
+            for server in servers {
+                hook(server);
+        }
     }
+}
 
     /// Forget everything and show nothing, e.g. when Roblox is closed.
     pub fn clear(&self) {
@@ -162,6 +185,7 @@ impl Bridge {
         let state = &mut *guard;
         state.splitter = LineSplitter::new();
         state.tracker = Tracker::new();
+        state.region.reset();
         state.rpc.reset();
         state.started = None;
         state.info = None;
@@ -595,5 +619,14 @@ mod tests {
         let events = recorder.events();
         assert_eq!(events.len(), 5);
         assert_eq!(events[4], None);
+    }
+    #[test]
+    fn reports_the_server_once() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (bridge, _recorder) = bridge_with(|_| None);
+        let sink = seen.clone();
+        let bridge = bridge.with_server_hook(move |s| sink.lock().unwrap().push(s.ip.to_string()));
+        bridge.feed(&lines(&[SERVER, SERVER]));
+        assert_eq!(*seen.lock().unwrap(), ["128.116.50.33"]);
     }
 }

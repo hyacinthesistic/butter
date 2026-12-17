@@ -196,10 +196,26 @@ pub fn present(window: &Window) {
         .build();
     plugins.add(&python);
 
+    let region = adw::SwitchRow::builder()
+        .title("Show Server Region")
+        .subtitle("Pops up a notification naming the region of each server you join. Sends the server's IP address to ipinfo.io")
+        .active(settings.show_server_region)
+        .build();
+    region.connect_active_notify({
+        let window = window.clone();
+        move |row| {
+            let active = row.is_active();
+            window.update_settings(|s| s.show_server_region = active);
+        }
+    });
+    let roblox = adw::PreferencesGroup::builder().title("Roblox").build();
+    roblox.add(&region);
+
     let page = adw::PreferencesPage::new();
     page.add(&releases);
     page.add(&building);
     page.add(&plugins);
+    page.add(&roblox);
     if let Some(group) = ui::permissions::preferences_group(window) {
         page.add(&group);
     }

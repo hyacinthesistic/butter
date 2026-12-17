@@ -30,7 +30,7 @@ const REQUEST: &str = "org.freedesktop.portal.Request";
 
 /// Shown for applications without an icon of their own.
 const FALLBACK_ICON: &[u8] =
-    include_bytes!("../data/icons/hicolor/scalable/apps/io.github.microlift.butter.svg");
+include_bytes!("../data/icons/hicolor/scalable/apps/io.github.microlift.butter.svg");
 
 /// A shortcut to make: to a bottle's application, or to a plugin's action.
 #[derive(Debug, Clone)]

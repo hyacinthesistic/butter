@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::bridge::{lookup_game, Bridge};
-use crate::discord::{debug, Presence, Settings};
+use crate::bridge::{lookup_game, Bridge, Sink};
+use crate::discord::{debug, Activity as Shown, Presence, Settings};
+use crate::region::{self, Server};
 use crate::sessions::{Session, Sessions};
+use crate::settings::Settings as AppSettings;
 
 /// The Application ID of your own app from Discord's developer portal. Its
 /// name is what Discord shows after "Playing", so call the app "Roblox".
@@ -35,19 +37,32 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// Opt-in until there is a real setting: it does nothing unless the
 /// environment variable BUTTER_DISCORD_PRESENCE is set.
 pub fn install(sessions: &Sessions) {
-    if std::env::var_os("BUTTER_DISCORD_PRESENCE").is_none() {
-        return;
-    }
-    if DISCORD_CLIENT_ID.starts_with("PASTE") {
-        eprintln!("butter: Discord presence is on, but DISCORD_CLIENT_ID in hook.rs is not set");
-        return;
-    }
     if INSTALLED.swap(true, Ordering::SeqCst) {
         return;
     }
-    debug(|| "presence enabled".to_string());
-    let presence = Arc::new(Presence::start(Settings::new(DISCORD_CLIENT_ID)));
-    let bridge = Bridge::new(presence, |place_id| lookup_game(place_id, &fetch));
+    // Discord is still opt-in through the environment; without it a no-op
+    // sink stands in, so the log tailer can still serve the server region.
+    let sink: Arc<dyn Sink> = match discord_sink() {
+        Some(sink) => sink,
+        None => Arc::new(NoSink),
+    };
+
+    // Regions come back from a worker thread; show them on the GTK thread.
+    let (found, arrived) = async_channel::unbounded::<region::Region>();
+    gtk::glib::spawn_future_local(async move {
+        while let Ok(region) = arrived.recv().await {
+            gtk::glib::spawn_future_local(async move {
+                let shown =
+                    crate::notify::show_for_five_seconds("Server region", &region.label()).await;
+                if let Err(e) = shown {
+                    debug(|| format!("could not show the server region: {e}"));
+                }
+            });
+        }
+    });
+
+    let bridge = Bridge::new(sink, |place_id| lookup_game(place_id, &fetch))
+        .with_server_hook(move |server| look_up_region(server, found.clone()));
     let hooked: Rc<RefCell<HashSet<u64>>> = Rc::default();
     // Bottles that already have a log tailer, and whether a Roblox session is
     // currently alive (the tailers only poll while it is).
@@ -120,6 +135,41 @@ pub fn install(sessions: &Sessions) {
 /// Programs are named after their app, so Roblox.app is "Roblox".
 fn is_roblox(session: &Session) -> bool {
     session.name.eq_ignore_ascii_case("roblox")
+}
+
+/// The Discord presence, when the user asked for it and it is configured.
+fn discord_sink() -> Option<Arc<dyn Sink>> {
+    if std::env::var_os("BUTTER_DISCORD_PRESENCE").is_none() {
+        return None;
+    }
+    if DISCORD_CLIENT_ID.starts_with("PASTE") {
+        eprintln!("butter: Discord presence is on, but DISCORD_CLIENT_ID in hook.rs is not set");
+        return None;
+    }
+    debug(|| "presence enabled".to_string());
+    let presence: Arc<dyn Sink> = Arc::new(Presence::start(Settings::new(DISCORD_CLIENT_ID)));
+    Some(presence)
+}
+
+/// Stands in for Discord when only the server region is wanted.
+struct NoSink;
+
+impl Sink for NoSink {
+    fn set(&self, _activity: Option<Shown>) {}
+}
+
+/// Asks ipinfo.io about a server, if the user switched that on. The switch
+/// is read each time, so toggling it needs no restart.
+fn look_up_region(server: Server, found: async_channel::Sender<region::Region>) {
+    if !AppSettings::load().show_server_region {
+        return;
+    }
+    std::thread::spawn(move || match region::lookup(server.ip, &fetch) {
+        Some(region) => {
+            let _ = found.send_blocking(region);
+        }
+        None => debug(|| format!("no region found for {}", server.ip)),
+    });
 }
 
 /// `<data dir>/butter/bottles/<id>/prefix/root/Users`. Inside the Flatpak the

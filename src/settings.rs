@@ -27,6 +27,8 @@ pub struct Settings {
     pub python: Option<String>,
     /// Ids of the plugins the user switched off.
     pub disabled_plugins: Vec<String>,
+    /// Tell the user where each joined server is (asks ipinfo.io).
+    pub show_server_region: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +71,7 @@ impl Default for Settings {
             tutorial_seen: false,
             python: None,
             disabled_plugins: Vec::new(),
+            show_server_region: false,
         }
     }
 }
